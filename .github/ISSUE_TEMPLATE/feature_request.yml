@@ -1,0 +1,25 @@
+name: Feature Request / 功能建议
+description: 提出新监控指标、厂商兼容、告警通道或管理页交互建议
+title: "[Feat]: "
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 运维场景与痛点
+      description: 描述你在机房带外监控或告警运维中遇到的场景与需求
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案
+      description: 描述你希望新增的指标、看板展示、厂商支持或通知能力
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: 补充信息（可选）
+      description: 如涉及特定服务器 BMC 型号或 IPMI/SNMP 指标样例，可脱敏后附在此处

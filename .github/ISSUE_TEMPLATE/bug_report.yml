@@ -1,0 +1,55 @@
+name: Bug Report / 问题反馈
+description: 反馈 bmc-monitor 在部署、BMC 采集、管理页、看板或告警通知中遇到的问题
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢提交问题反馈！粘贴配置、日志或截图前，**请务必先脱敏真实 BMC IP、账号密码、SNMP 凭据及钉钉/企业微信 Webhook 密钥**。
+  - type: dropdown
+    id: component
+    attributes:
+      label: 涉及组件
+      options:
+        - bmc-manager（Web 服务器管理页）
+        - ipmi_exporter（IPMI / DCMI 采集）
+        - Prometheus / 告警规则
+        - Grafana 看板（机房总览 / 单机详情 / ESXi）
+        - Alertmanager / alert-webhook（钉钉/企业微信通知）
+        - Telegraf（ESXi SNMP 监控）
+        - Docker Compose 部署 / 反向代理
+        - 其他
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: 运行环境与服务器 BMC 型号
+      description: 例如 Ubuntu 24.04 + Docker 27 / Dell iDRAC 9 或 Supermicro X12
+      placeholder: Ubuntu 24.04 / Docker Compose v2 / Supermicro BMC
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 清晰描述发生了什么异常，以及你预期的正常行为
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      value: |
+        1. 执行...
+        2. 查看...
+        3. 观察到...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏日志 / 报错输出 / 截图（可选）
+      description: 可粘贴 `docker compose logs` 关键片段（请确认不含密码或密钥）
