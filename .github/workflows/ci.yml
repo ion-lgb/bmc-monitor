@@ -1,36 +1,43 @@
-name: CI
+name: CI (v2)
 
 on:
   push:
-    branches: [main]
+    branches: [v2]
   pull_request:
+    branches: [v2]
 
 jobs:
-  tests:
-    name: Python tests
+  go-test:
+    name: Go test & build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Run Go tests with race detector
+        run: go test -v -race ./...
+      - name: Build all binaries
+        run: go build ./...
 
-      - name: Run pytest (python:3.12-slim)
-        run: |
-          docker run --rm -v "$PWD":/repo -w /repo python:3.12-slim sh -c '
-            pip install --quiet -r bmc-manager/requirements.txt \
-                         -r alert-webhook/requirements.txt pytest &&
-            python -m pytest -q
-          '
-
-  config-validation:
-    name: Config validation
+  web-build:
+    name: Frontend typecheck & build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install & build
+        working-directory: web
+        run: npm ci && npm run build
 
-      - name: Validate Prometheus rules with promtool
-        run: |
-          docker run --rm --entrypoint /bin/promtool -v "$PWD":/repo -w /repo \
-            prom/prometheus:v3.13.1 check rules /repo/prometheus/rules/ipmi.yml
-
-      - name: Validate docker-compose.yml
-        run: |
-          docker compose -f docker-compose.yml config --quiet
+  compose-validate:
+    name: Validate Docker Compose
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate deploy/docker-compose.yml
+        run: docker compose -f deploy/docker-compose.yml config --quiet

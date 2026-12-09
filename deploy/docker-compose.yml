@@ -1,0 +1,94 @@
+services:
+  timescaledb:
+    image: timescale/timescaledb:latest-pg16
+    container_name: bmc-timescaledb
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: bmc_monitor
+      POSTGRES_USER: bmc
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-bmcpass}
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - timescale_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bmc -d bmc_monitor"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  nats:
+    image: nats:2.10-alpine
+    container_name: bmc-nats
+    restart: unless-stopped
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    ports:
+      - "127.0.0.1:4222:4222"
+      - "127.0.0.1:8222:8222"
+    volumes:
+      - nats_data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8222/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  bmc-api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+    container_name: bmc-api
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://bmc:${POSTGRES_PASSWORD:-bmcpass}@timescaledb:5432/bmc_monitor?sslmode=disable
+      NATS_URL: nats://nats:4222
+      MASTER_KEY: ${MASTER_KEY:-dev-insecure-master-key-change-me}
+      LISTEN_ADDR: ":8080"
+      TZ: Asia/Shanghai
+    ports:
+      - "8080:8080"
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+
+  bmc-ingester:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.ingester
+    container_name: bmc-ingester
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://bmc:${POSTGRES_PASSWORD:-bmcpass}@timescaledb:5432/bmc_monitor?sslmode=disable
+      NATS_URL: nats://nats:4222
+      MASTER_KEY: ${MASTER_KEY:-dev-insecure-master-key-change-me}
+      TZ: Asia/Shanghai
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+
+  bmc-collector:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.collector
+    container_name: bmc-collector
+    restart: unless-stopped
+    environment:
+      COLLECTOR_ID: col-default-01
+      COLLECTOR_ZONE: default-zone
+      NATS_URL: nats://nats:4222
+      API_URL: http://bmc-api:8080
+      ZONE_TOKEN: ${ZONE_TOKEN:-}
+      MAX_CONCURRENCY: "32"
+      TZ: Asia/Shanghai
+    depends_on:
+      - bmc-api
+      - nats
+
+volumes:
+  timescale_data:
+  nats_data:

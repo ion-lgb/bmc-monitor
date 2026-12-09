@@ -1,23 +1,24 @@
-# ---------------------------------------------------------------------------
-# 运行时生成 / 含敏感信息的文件 —— 绝对不要提交
-# ---------------------------------------------------------------------------
-
-# Grafana 管理员密码
+# 环境变量与本地密钥
 .env
+.env.local
+*.key
+*.pem
 
-# BMC 账号密码(明文)。由 bmc-manager 网页生成和维护。
-ipmi_exporter/ipmi.yml
+# Go 构建产物与覆盖率
+/bin/
+*.exe
+*.test
+*.out
+coverage.html
 
-# 被监控服务器的 IP 清单。由 bmc-manager 网页生成和维护。
-prometheus/targets/bmc-targets.json
+# 前端构建与依赖
+web/node_modules/
+web/dist/
+internal/webui/dist/*
+!internal/webui/dist/.gitkeep
 
-# 原子写入过程中的临时文件(正常情况下不会残留)
-**/.tmp-*.swap
-
-# ---------------------------------------------------------------------------
-__pycache__/
-*.py[cod]
-.venv/
-venv/
+# 编辑器与系统文件
 .DS_Store
-.snmp-creds
+.idea/
+.vscode/
+*.swp
