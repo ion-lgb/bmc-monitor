@@ -1,10 +1,13 @@
 import type {
+  BatchImportResult,
   CollectorHeartbeat,
   HostMetricPoint,
   OverviewSummary,
   PowerSeriesPoint,
   ProbeResponse,
   Rack,
+  RackView,
+  SELEvent,
   SensorSeries,
   ServerItem,
   Site,
@@ -25,11 +28,25 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   listSites: () => req<{ sites: Site[] }>("/api/v1/sites"),
+  createSite: (payload: Record<string, unknown>) =>
+    req<Site>("/api/v1/sites", { method: "POST", body: JSON.stringify(payload) }),
   listRacks: (siteId?: string) =>
     req<{ racks: Rack[] }>(
       siteId ? `/api/v1/racks?site_id=${encodeURIComponent(siteId)}` : "/api/v1/racks",
     ),
+  createRack: (payload: Record<string, unknown>) =>
+    req<Rack>("/api/v1/racks", { method: "POST", body: JSON.stringify(payload) }),
+  deleteRack: (id: string) =>
+    req<{ deleted: boolean }>(`/api/v1/racks/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  listRackViews: (siteId?: string) =>
+    req<{ racks: RackView[] }>(
+      siteId ? `/api/v1/racks/view?site_id=${encodeURIComponent(siteId)}` : "/api/v1/racks/view",
+    ),
   listZones: () => req<{ zones: Zone[] }>("/api/v1/zones"),
+  createZone: (payload: Record<string, unknown>) =>
+    req<Zone>("/api/v1/zones", { method: "POST", body: JSON.stringify(payload) }),
+  deleteZone: (id: string) =>
+    req<{ deleted: boolean }>(`/api/v1/zones/${encodeURIComponent(id)}`, { method: "DELETE" }),
   listCollectors: () => req<{ collectors: CollectorHeartbeat[] }>("/api/v1/collectors"),
 
   listServers: (siteId?: string) =>
@@ -39,6 +56,11 @@ export const api = {
   getServer: (id: string) => req<ServerItem>(`/api/v1/servers/${encodeURIComponent(id)}`),
   createServer: (payload: Record<string, unknown>) =>
     req<ServerItem>("/api/v1/servers", { method: "POST", body: JSON.stringify(payload) }),
+  batchCreateServers: (servers: Array<Record<string, unknown>>) =>
+    req<BatchImportResult>("/api/v1/servers/batch", {
+      method: "POST",
+      body: JSON.stringify({ servers }),
+    }),
   updateServer: (id: string, payload: Record<string, unknown>) =>
     req<ServerItem>(`/api/v1/servers/${encodeURIComponent(id)}`, {
       method: "PUT",
@@ -66,5 +88,9 @@ export const api = {
   getServerSensors: (id: string, range: string) =>
     req<{ sensors: SensorSeries[] }>(
       `/api/v1/servers/${encodeURIComponent(id)}/sensors?range=${encodeURIComponent(range)}`,
+    ),
+  listServerSEL: (id: string, severity = "all", limit = 100) =>
+    req<{ events: SELEvent[] }>(
+      `/api/v1/servers/${encodeURIComponent(id)}/sel?severity=${encodeURIComponent(severity)}&limit=${limit}`,
     ),
 };

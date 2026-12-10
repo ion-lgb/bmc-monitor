@@ -68,6 +68,7 @@ type Config struct {
 	MaxConcurrency int
 	SyncInterval   time.Duration
 	AssetInterval  time.Duration
+	SELInterval    time.Duration
 }
 
 // Scheduler 负责单 Zone 的并发采集调度、每机串行防重入、故障退避、分片协调及即时探测 RPC。
@@ -77,14 +78,16 @@ type Scheduler struct {
 	source   TargetSource
 	registry *driver.Registry
 
-	mu            sync.RWMutex
-	allTargets    []model.CollectorTarget
-	assigned      []model.CollectorTarget
-	inFlight      map[uuid.UUID]bool
-	failStreak    map[uuid.UUID]int
-	nextAllowedAt map[uuid.UUID]time.Time
-	lastAssetAt   map[uuid.UUID]time.Time
-	lastScrapedAt map[uuid.UUID]time.Time
+	mu              sync.RWMutex
+	allTargets      []model.CollectorTarget
+	assigned        []model.CollectorTarget
+	inFlight        map[uuid.UUID]bool
+	failStreak      map[uuid.UUID]int
+	nextAllowedAt   map[uuid.UUID]time.Time
+	lastAssetAt     map[uuid.UUID]time.Time
+	lastScrapedAt   map[uuid.UUID]time.Time
+	lastSELAt       map[uuid.UUID]time.Time
+	lastSELRecordID map[uuid.UUID]string
 }
 
 func NewScheduler(cfg Config, b *bus.Client, source TargetSource) *Scheduler {
@@ -97,19 +100,24 @@ func NewScheduler(cfg Config, b *bus.Client, source TargetSource) *Scheduler {
 	if cfg.AssetInterval <= 0 {
 		cfg.AssetInterval = 1 * time.Hour
 	}
+	if cfg.SELInterval <= 0 {
+		cfg.SELInterval = 5 * time.Minute
+	}
 	if cfg.Version == "" {
-		cfg.Version = "v2.0.0-alpha"
+		cfg.Version = "v2.0.0-alpha.2"
 	}
 	return &Scheduler{
-		cfg:           cfg,
-		bus:           b,
-		source:        source,
-		registry:      driver.NewRegistry(),
-		inFlight:      map[uuid.UUID]bool{},
-		failStreak:    map[uuid.UUID]int{},
-		nextAllowedAt: map[uuid.UUID]time.Time{},
-		lastAssetAt:   map[uuid.UUID]time.Time{},
-		lastScrapedAt: map[uuid.UUID]time.Time{},
+		cfg:             cfg,
+		bus:             b,
+		source:          source,
+		registry:        driver.NewRegistry(),
+		inFlight:        map[uuid.UUID]bool{},
+		failStreak:      map[uuid.UUID]int{},
+		nextAllowedAt:   map[uuid.UUID]time.Time{},
+		lastAssetAt:     map[uuid.UUID]time.Time{},
+		lastScrapedAt:   map[uuid.UUID]time.Time{},
+		lastSELAt:       map[uuid.UUID]time.Time{},
+		lastSELRecordID: map[uuid.UUID]string{},
 	}
 }
 
@@ -157,8 +165,8 @@ func (s *Scheduler) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-hbTicker.C:
-			s.heartbeat(ctx)
 			s.recomputeShard(ctx)
+			s.heartbeat(ctx)
 		case <-syncTicker.C:
 			s.syncTargets(ctx)
 		case <-refreshCh:
@@ -351,6 +359,40 @@ func (s *Scheduler) scrapeOne(ctx context.Context, target model.CollectorTarget)
 
 	if pubErr := s.bus.PublishTelemetry(ctx, batch); pubErr != nil {
 		slog.Error("发布遥测消息到 NATS 失败", "server_id", target.ServerID, "bmc_ip", target.BMCIP, "err", pubErr)
+	}
+
+	// 低频增量 SEL 采集：仅在主机可达时串行执行，避免与高频传感器并发抢占 BMC Session 槽位
+	if out.Status != model.StatusDown {
+		s.mu.RLock()
+		lastSEL := s.lastSELAt[target.ServerID]
+		lastRecID := s.lastSELRecordID[target.ServerID]
+		s.mu.RUnlock()
+
+		if lastSEL.IsZero() || time.Since(lastSEL) >= s.cfg.SELInterval {
+			selEvents, selErr := drv.CollectSEL(ctx, target, lastRecID)
+			s.mu.Lock()
+			s.lastSELAt[target.ServerID] = time.Now()
+			if selErr == nil && len(selEvents) > 0 {
+				s.lastSELRecordID[target.ServerID] = selEvents[len(selEvents)-1].RecordID
+			}
+			s.mu.Unlock()
+
+			if selErr != nil {
+				slog.Debug("采集 SEL 失败（不影响常规遥测）", "bmc_ip", target.BMCIP, "err", selErr)
+			} else if len(selEvents) > 0 {
+				if err := s.bus.PublishSEL(ctx, model.SELBatch{
+					SchemaVersion: 1,
+					CollectedAt:   time.Now().UTC(),
+					CollectorID:   s.cfg.CollectorID,
+					Zone:          s.cfg.Zone,
+					ServerID:      target.ServerID,
+					BMCIP:         target.BMCIP,
+					Events:        selEvents,
+				}); err != nil {
+					slog.Warn("发布 SEL 批次到 NATS 失败", "bmc_ip", target.BMCIP, "err", err)
+				}
+			}
+		}
 	}
 }
 

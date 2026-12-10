@@ -322,3 +322,81 @@ func toSet(items []string) map[string]bool {
 	}
 	return out
 }
+
+// CollectSEL 通过 freeipmi 的 ipmi-sel 命令增量拉取硬件事件日志。
+func (f *FreeIPMIDriver) CollectSEL(ctx context.Context, target model.CollectorTarget, sinceRecordID string) ([]model.SELEvent, error) {
+	if _, err := exec.LookPath("ipmi-sel"); err != nil {
+		return nil, errors.New("采集器环境未安装 freeipmi-tools（缺少 ipmi-sel 命令）")
+	}
+	args := append(f.baseArgs(target), "--comma-separated-output", "--no-header-output", "--output-event-state")
+	raw, err := f.runCmd(ctx, "ipmi-sel", args...)
+	if err != nil {
+		return nil, err
+	}
+	return parseFreeIPMISEL(target, raw, sinceRecordID), nil
+}
+
+func parseFreeIPMISEL(target model.CollectorTarget, raw, sinceRecordID string) []model.SELEvent {
+	r := csv.NewReader(strings.NewReader(raw))
+	r.FieldsPerRecord = -1
+	records, err := r.ReadAll()
+	if err != nil {
+		return nil
+	}
+	sinceNum, hasSince := strconv.Atoi(sinceRecordID)
+
+	var out []model.SELEvent
+	for _, rec := range records {
+		// 格式: ID,Date,Time,Name,Type,State,Event
+		if len(rec) < 7 {
+			continue
+		}
+		recID := strings.TrimSpace(rec[0])
+		if hasSince == nil {
+			if n, err := strconv.Atoi(recID); err == nil && n <= sinceNum {
+				continue
+			}
+		} else if sinceRecordID != "" && recID == sinceRecordID {
+			continue
+		}
+
+		dtStr := strings.TrimSpace(rec[1]) + " " + strings.TrimSpace(rec[2])
+		ts, err := time.Parse("Jan-02-2006 15:04:05", dtStr)
+		if err != nil {
+			ts = time.Now().UTC()
+		}
+		sensorName := strings.TrimSpace(rec[3])
+		sensorType := strings.TrimSpace(rec[4])
+		stateRaw := strings.TrimSpace(rec[5])
+		eventText := strings.TrimSpace(rec[6])
+
+		sev := "info"
+		switch strings.ToLower(stateRaw) {
+		case "critical":
+			sev = "critical"
+		case "warning":
+			sev = "warning"
+		default:
+			sev = inferSELSeverity(eventText)
+		}
+
+		msg := eventText
+		if sensorName != "" {
+			msg = sensorName + ": " + eventText
+		}
+		out = append(out, model.SELEvent{
+			ServerID:   target.ServerID,
+			RecordID:   recID,
+			OccurredAt: ts.UTC(),
+			Severity:   sev,
+			SensorType: sensorType,
+			Message:    msg,
+			RawJSON: map[string]any{
+				"source": "freeipmi",
+				"state":  stateRaw,
+			},
+		})
+	}
+	return out
+}
+

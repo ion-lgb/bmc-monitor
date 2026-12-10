@@ -413,3 +413,56 @@ type SensorMetricPoint struct {
 	Time  time.Time `json:"time"`
 	Value *float64  `json:"value"`
 }
+
+// SELEvent 表示单条 BMC 系统事件日志（System Event Log）。
+type SELEvent struct {
+	ID         int64          `json:"id,omitempty"`
+	ServerID   uuid.UUID      `json:"server_id"`
+	RecordID   string         `json:"record_id"`
+	OccurredAt time.Time      `json:"occurred_at"`
+	Severity   string         `json:"severity"` // info / warning / critical
+	SensorType string         `json:"sensor_type"`
+	Message    string         `json:"message"`
+	RawJSON    map[string]any `json:"raw_json,omitempty"`
+}
+
+// SELBatch 是 Collector 发布到 NATS JetStream (SEL) 的增量事件批次。
+type SELBatch struct {
+	SchemaVersion int        `json:"schema_version"`
+	CollectedAt   time.Time  `json:"collected_at"`
+	CollectorID   string     `json:"collector_id"`
+	Zone          string     `json:"zone"`
+	ServerID      uuid.UUID  `json:"server_id"`
+	BMCIP         string     `json:"bmc_ip"`
+	Events        []SELEvent `json:"events"`
+}
+
+// RackView 是机柜可视化视图聚合模型，包含机柜功耗负载、热力状态与 U 位服务器列表。
+type RackView struct {
+	Rack
+	SiteName        string   `json:"site_name"`
+	ServerCount     int      `json:"server_count"`
+	OnlineCount     int      `json:"online_count"`
+	PartialCount    int      `json:"partial_count"`
+	DownCount       int      `json:"down_count"`
+	TotalPowerWatts float64  `json:"total_power_watts"`
+	PowerUtilPct    float64  `json:"power_util_pct"`
+	MaxCPUTempC     *float64 `json:"max_cpu_temp_c"`
+	MinInletTempC   *float64 `json:"min_inlet_temp_c"`
+	Servers         []Server `json:"servers"`
+}
+
+// BatchImportError 描述批量纳管失败的单条记录。
+type BatchImportError struct {
+	Index int    `json:"index"`
+	BMCIP string `json:"bmc_ip"`
+	Error string `json:"error"`
+}
+
+// BatchImportResult 描述批量纳管结果。
+type BatchImportResult struct {
+	Created int                `json:"created"`
+	Failed  int                `json:"failed"`
+	Errors  []BatchImportError `json:"errors,omitempty"`
+}
+

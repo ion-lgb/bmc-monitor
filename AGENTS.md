@@ -7,8 +7,8 @@
 ```text
 cmd/
   bmc-api/            Control plane REST API + SPA static hosting
-  bmc-collector/      Distributed zone collector (Mock / freeipmi; Phase 2: Redfish / go-ipmi)
-  bmc-ingester/       NATS JetStream -> TimescaleDB batch COPY ingester
+  bmc-collector/      Distributed zone collector (Redfish -> go-ipmi -> freeipmi fallback + Mock + SEL)
+  bmc-ingester/       NATS JetStream (TELEMETRY + SEL) -> TimescaleDB batch COPY ingester
   bmc-allinone/       Single-process dev / small-scale entrypoint
 internal/
   api/                HTTP handlers, validation, CORS/logging middleware

@@ -463,7 +463,7 @@ SELECT
 	l.max_cpu_temp_c, l.max_gpu_temp_c, l.psu_efficiency_pct,
 	l.abnormal_sensor_count, l.last_error,
 	a.vendor, a.model, a.serial_number, a.bmc_firmware, a.bios_version,
-	a.cpu_model, a.cpu_count, a.memory_total_gb, a.gpu_count, a.updated_at
+	a.cpu_model, a.cpu_count, a.memory_total_gb, a.gpu_count, a.hardware_detail, a.updated_at
 FROM servers s
 JOIN zones z ON z.id = s.zone_id
 JOIN sites st ON st.id = z.site_id
@@ -486,6 +486,7 @@ func scanServerRow(rows pgx.Row) (*model.Server, error) {
 
 		aVendor, aModel, aSN, aBMC, aBIOS, aCPUModel *string
 		aCPUs, aMemGB, aGPUs                         *int
+		aDetailJSON                                  []byte
 		aUpdated                                     *time.Time
 	)
 
@@ -500,7 +501,7 @@ func scanServerRow(rows pgx.Row) (*model.Server, error) {
 		&lCPU, &lGPU, &lPSU,
 		&lAbn, &lErr,
 		&aVendor, &aModel, &aSN, &aBMC, &aBIOS,
-		&aCPUModel, &aCPUs, &aMemGB, &aGPUs, &aUpdated,
+		&aCPUModel, &aCPUs, &aMemGB, &aGPUs, &aDetailJSON, &aUpdated,
 	)
 	if err != nil {
 		return nil, err
@@ -513,13 +514,13 @@ func scanServerRow(rows pgx.Row) (*model.Server, error) {
 
 	if lStatus != nil {
 		live := &model.ServerLiveState{
-			ServerID:        srv.ID,
-			Status:          *lStatus,
-			TotalPowerWatts: lPow,
-			InletTempC:      lIn,
-			OutletTempC:     lOut,
-			MaxCPUTempC:     lCPU,
-			MaxGPUTempC:     lGPU,
+			ServerID:         srv.ID,
+			Status:           *lStatus,
+			TotalPowerWatts:  lPow,
+			InletTempC:       lIn,
+			OutletTempC:      lOut,
+			MaxCPUTempC:      lCPU,
+			MaxGPUTempC:      lGPU,
 			PSUEfficiencyPct: lPSU,
 		}
 		if lPower != nil {
@@ -545,16 +546,20 @@ func scanServerRow(rows pgx.Row) (*model.Server, error) {
 
 	if aVendor != nil {
 		asset := &model.ServerAsset{
-			ServerID:     srv.ID,
-			Vendor:       derefStr(aVendor),
-			Model:        derefStr(aModel),
-			SerialNumber: derefStr(aSN),
-			BMCFirmware:  derefStr(aBMC),
-			BIOSVersion:  derefStr(aBIOS),
-			CPUModel:     derefStr(aCPUModel),
-			CPUCount:     derefInt(aCPUs),
-			MemoryTotalGB: derefInt(aMemGB),
-			GPUCount:     derefInt(aGPUs),
+			ServerID:       srv.ID,
+			Vendor:         derefStr(aVendor),
+			Model:          derefStr(aModel),
+			SerialNumber:   derefStr(aSN),
+			BMCFirmware:    derefStr(aBMC),
+			BIOSVersion:    derefStr(aBIOS),
+			CPUModel:       derefStr(aCPUModel),
+			CPUCount:       derefInt(aCPUs),
+			MemoryTotalGB:  derefInt(aMemGB),
+			GPUCount:       derefInt(aGPUs),
+			HardwareDetail: map[string]any{},
+		}
+		if len(aDetailJSON) > 0 {
+			_ = json.Unmarshal(aDetailJSON, &asset.HardwareDetail)
 		}
 		if aUpdated != nil {
 			asset.UpdatedAt = *aUpdated
@@ -902,21 +907,38 @@ func (s *Store) GetOverviewSummary(ctx context.Context, siteID *uuid.UUID, range
 	}
 
 	// 2) 逐样本积分计算精确耗电量（kWh）—— 延续 v1 实测经验，绝不用 avg * window
+	// 长周期自动路由到 TimescaleDB 连续聚合视图（默认开启实时聚合，兼顾已物化与最新未物化数据）
 	eArgs := []any{since}
 	eJoin := ""
-	eWhere := "WHERE hm.time >= $1"
-	if siteID != nil {
-		eArgs = append(eArgs, *siteID)
-		eJoin = "JOIN servers s ON s.id = hm.server_id JOIN zones z ON z.id = s.zone_id"
-		eWhere += " AND z.site_id = $2"
+	var energySQL string
+	if dur >= 7*24*time.Hour {
+		eWhere := "WHERE hm.bucket >= $1"
+		if siteID != nil {
+			eArgs = append(eArgs, *siteID)
+			eJoin = "JOIN servers s ON s.id = hm.server_id JOIN zones z ON z.id = s.zone_id"
+			eWhere += " AND z.site_id = $2"
+		}
+		energySQL = fmt.Sprintf(`SELECT COALESCE(SUM(hm.energy_wh), 0) FROM host_metrics_1h hm %s %s`, eJoin, eWhere)
+	} else if dur >= 24*time.Hour {
+		eWhere := "WHERE hm.bucket >= $1"
+		if siteID != nil {
+			eArgs = append(eArgs, *siteID)
+			eJoin = "JOIN servers s ON s.id = hm.server_id JOIN zones z ON z.id = s.zone_id"
+			eWhere += " AND z.site_id = $2"
+		}
+		energySQL = fmt.Sprintf(`SELECT COALESCE(SUM(hm.energy_wh), 0) FROM host_metrics_1m hm %s %s`, eJoin, eWhere)
+	} else {
+		eWhere := "WHERE hm.time >= $1"
+		if siteID != nil {
+			eArgs = append(eArgs, *siteID)
+			eJoin = "JOIN servers s ON s.id = hm.server_id JOIN zones z ON z.id = s.zone_id"
+			eWhere += " AND z.site_id = $2"
+		}
+		energySQL = fmt.Sprintf(`SELECT COALESCE(SUM(COALESCE(hm.total_power_watts, 0) * hm.sample_interval_sec) / 3600.0, 0) FROM host_metrics hm %s %s`, eJoin, eWhere)
 	}
+
 	var energyWh float64
-	err = s.pool.QueryRow(ctx, fmt.Sprintf(`
-		SELECT COALESCE(SUM(COALESCE(hm.total_power_watts, 0) * hm.sample_interval_sec) / 3600.0, 0)
-		FROM host_metrics hm
-		%s
-		%s`, eJoin, eWhere), eArgs...,
-	).Scan(&energyWh)
+	err = s.pool.QueryRow(ctx, energySQL, eArgs...).Scan(&energyWh)
 	if err != nil {
 		return nil, err
 	}
@@ -934,7 +956,13 @@ func (s *Store) GetOverviewPowerSeries(ctx context.Context, siteID *uuid.UUID, r
 
 	args := []any{bucket, since}
 	join := ""
-	where := "WHERE hm.time >= $2"
+	tableName, timeCol, powerCol, inletCol := "host_metrics", "hm.time", "hm.total_power_watts", "hm.inlet_temp_c"
+	if dur >= 7*24*time.Hour {
+		tableName, timeCol, powerCol, inletCol = "host_metrics_1h", "hm.bucket", "hm.avg_power_watts", "hm.avg_inlet_temp_c"
+	} else if dur >= 24*time.Hour {
+		tableName, timeCol, powerCol, inletCol = "host_metrics_1m", "hm.bucket", "hm.avg_power_watts", "hm.avg_inlet_temp_c"
+	}
+	where := fmt.Sprintf("WHERE %s >= $2", timeCol)
 	if siteID != nil {
 		args = append(args, *siteID)
 		join = "JOIN servers s ON s.id = hm.server_id JOIN zones z ON z.id = s.zone_id"
@@ -945,11 +973,11 @@ func (s *Store) GetOverviewPowerSeries(ctx context.Context, siteID *uuid.UUID, r
 	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
 		WITH per_host AS (
 			SELECT
-				time_bucket($1::interval, hm.time) AS b,
+				time_bucket($1::interval, %s) AS b,
 				hm.server_id,
-				AVG(hm.total_power_watts) AS p_w,
-				AVG(hm.inlet_temp_c) AS in_c
-			FROM host_metrics hm
+				AVG(%s) AS p_w,
+				AVG(%s) AS in_c
+			FROM %s hm
 			%s
 			%s
 			GROUP BY b, hm.server_id
@@ -961,7 +989,7 @@ func (s *Store) GetOverviewPowerSeries(ctx context.Context, siteID *uuid.UUID, r
 			AVG(in_c)
 		FROM per_host
 		GROUP BY b
-		ORDER BY b ASC`, join, where), args...)
+		ORDER BY b ASC`, timeCol, powerCol, inletCol, tableName, join, where), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -983,18 +1011,50 @@ func (s *Store) GetServerMetrics(ctx context.Context, serverID uuid.UUID, rangeS
 	since := time.Now().Add(-dur)
 	bucket := chooseBucketInterval(dur)
 
-	rows, err := s.pool.Query(ctx, `
-		SELECT
-			time_bucket($1::interval, time) AS b,
-			AVG(total_power_watts),
-			AVG(inlet_temp_c),
-			AVG(outlet_temp_c),
-			MAX(max_cpu_temp_c),
-			MAX(max_gpu_temp_c)
-		FROM host_metrics
-		WHERE server_id = $2 AND time >= $3
-		GROUP BY b
-		ORDER BY b ASC`, bucket, serverID, since)
+	var query string
+	switch {
+	case dur >= 7*24*time.Hour:
+		query = `
+			SELECT
+				time_bucket($1::interval, bucket) AS b,
+				AVG(avg_power_watts),
+				AVG(avg_inlet_temp_c),
+				AVG(avg_outlet_temp_c),
+				MAX(max_cpu_temp_c),
+				MAX(max_gpu_temp_c)
+			FROM host_metrics_1h
+			WHERE server_id = $2 AND bucket >= $3
+			GROUP BY b
+			ORDER BY b ASC`
+	case dur >= 24*time.Hour:
+		query = `
+			SELECT
+				time_bucket($1::interval, bucket) AS b,
+				AVG(avg_power_watts),
+				AVG(avg_inlet_temp_c),
+				AVG(avg_outlet_temp_c),
+				MAX(max_cpu_temp_c),
+				MAX(max_gpu_temp_c)
+			FROM host_metrics_1m
+			WHERE server_id = $2 AND bucket >= $3
+			GROUP BY b
+			ORDER BY b ASC`
+	default:
+		query = `
+			SELECT
+				time_bucket($1::interval, time) AS b,
+				AVG(total_power_watts),
+				AVG(inlet_temp_c),
+				AVG(outlet_temp_c),
+				MAX(max_cpu_temp_c),
+				MAX(max_gpu_temp_c)
+			FROM host_metrics
+			WHERE server_id = $2 AND time >= $3
+			GROUP BY b
+			ORDER BY b ASC`
+	}
+
+	rows, err := s.pool.Query(ctx, query, bucket, serverID, since)
 	if err != nil {
 		return nil, err
 	}

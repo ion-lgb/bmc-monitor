@@ -52,15 +52,20 @@ func (s *Server) registerRoutes() {
 	// 拓扑管理
 	s.mux.HandleFunc("GET /api/v1/sites", s.handleListSites)
 	s.mux.HandleFunc("POST /api/v1/sites", s.handleCreateSite)
+	s.mux.HandleFunc("DELETE /api/v1/sites/{id}", s.handleDeleteSite)
 	s.mux.HandleFunc("GET /api/v1/racks", s.handleListRacks)
 	s.mux.HandleFunc("POST /api/v1/racks", s.handleCreateRack)
+	s.mux.HandleFunc("DELETE /api/v1/racks/{id}", s.handleDeleteRack)
+	s.mux.HandleFunc("GET /api/v1/racks/view", s.handleRackViews)
 	s.mux.HandleFunc("GET /api/v1/zones", s.handleListZones)
 	s.mux.HandleFunc("POST /api/v1/zones", s.handleCreateZone)
+	s.mux.HandleFunc("DELETE /api/v1/zones/{id}", s.handleDeleteZone)
 	s.mux.HandleFunc("GET /api/v1/collectors", s.handleListCollectors)
 
 	// 服务器管理与实时探测
 	s.mux.HandleFunc("GET /api/v1/servers", s.handleListServers)
 	s.mux.HandleFunc("POST /api/v1/servers", s.handleCreateServer)
+	s.mux.HandleFunc("POST /api/v1/servers/batch", s.handleBatchCreateServers)
 	s.mux.HandleFunc("POST /api/v1/servers/probe", s.handleProbeServer)
 	s.mux.HandleFunc("GET /api/v1/servers/{id}", s.handleGetServer)
 	s.mux.HandleFunc("PUT /api/v1/servers/{id}", s.handleUpdateServer)
@@ -69,11 +74,12 @@ func (s *Server) registerRoutes() {
 	// 供分布式 bmc-collector 拉取所属 Zone 目标清单（凭据仅走内存）
 	s.mux.HandleFunc("GET /api/v1/collector/targets", s.handleCollectorTargets)
 
-	// 总览与时序查询
+	// 总览、时序与 SEL 事件日志查询
 	s.mux.HandleFunc("GET /api/v1/overview/summary", s.handleOverviewSummary)
 	s.mux.HandleFunc("GET /api/v1/overview/power-series", s.handleOverviewPowerSeries)
 	s.mux.HandleFunc("GET /api/v1/servers/{id}/metrics", s.handleServerMetrics)
 	s.mux.HandleFunc("GET /api/v1/servers/{id}/sensors", s.handleServerSensors)
+	s.mux.HandleFunc("GET /api/v1/servers/{id}/sel", s.handleServerSEL)
 
 	// 前端 SPA 托管
 	s.mux.Handle("/", s.spaHandler())

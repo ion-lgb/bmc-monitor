@@ -7,14 +7,15 @@
 
 ---
 
-## 核心特性（Phase 1 已实现）
+## 核心特性（Phase 1 & Phase 2 已实现）
 
-- **全链路消息队列解耦**：`bmc-collector` → **NATS JetStream** → `bmc-ingester`（微批 `COPY` 入库）→ **PostgreSQL + TimescaleDB**（Hypertable + 连续聚合降采样 + 自动压缩与保留策略）。
+- **Redfish + IPMI 双协议自动回退**：`auto` 模式优先走只读 **Redfish (HTTPS)**，不可达/不支持时自动回退至纯 Go 高并发 **`go-ipmi`**，老旧或特殊厂商（`authcap` / IPMI 1.5）兜底回退到 **`freeipmi`** CLI。
+- **全链路消息队列解耦**：`bmc-collector` → **NATS JetStream**（`TELEMETRY` + `SEL` 双流）→ `bmc-ingester`（微批 `COPY` 入库）→ **PostgreSQL + TimescaleDB**（Hypertable + `1m`/`1h` 连续聚合自动路由 + 自动压缩与保留策略）。
 - **分布式 Zone 自动分片**：同一带外网段（Zone）部署多个 `bmc-collector` 时，基于 NATS KV 心跳与 Rendezvous 一致性哈希自动分片与故障转移。
+- **SEL 硬件事件日志与 FRU 资产发现**：独立低频通道增量同步 SEL 日志，支持按级别检索；自动发现厂商/机型/序列号/BMC 固件/BIOS/CPU/内存/GPU 与扩展硬件明细。
 - **纯内存零落盘凭据**：BMC 密码在库内以 **AES-256-GCM** 加密保存；Collector 凭 Zone Token 拉取目标后仅驻留内存，绝不写宿主机文件。
-- **保存前实时探测（NATS RPC）**：网页点击「先实时探测」，控制面经 NATS Request-Reply 路由到目标 Zone 的在线 Collector 实测连通性与硬件信息。
-- **内置硬件领域规范化**：保留 v1 全部实战经验——自动过滤 `CPU_TJMAX` / `*Limit*` 参考阈值、进风温度取前部探头最小值、逐样本积分精准计算 kWh 与电费/碳排、严格区分「在线 / 部分异常 / 失联 / 未知」。
-- **自研 React + ECharts DCIM 面板**：机房总览、能耗与进风趋势、可搜索下钻清单、单机硬件详情（铭牌 + 温度/功耗曲线 + 传感器明细）、服务器管理与在线采集器健康监控。
+- **保存前实时探测（NATS RPC）与批量导入**：网页点击「先实时探测」，控制面经 NATS Request-Reply 路由到目标 Zone 的在线 Collector 实测连通性；支持 CSV 一键批量纳管。
+- **自研 React + ECharts DCIM 面板**：机房总览（逐样本积分耗电/电费/碳排）、**DCIM 机柜视图**（U 位排布与功耗预算进度条）、单机硬件详情（监控曲线 + SEL 日志 + FRU 资产）、服务器管理与采集器健康监控。
 
 详细架构设计与 Phase 1–4 路线图见 [docs/architecture.md](docs/architecture.md)。
 

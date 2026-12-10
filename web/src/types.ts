@@ -49,6 +49,7 @@ export interface ServerAsset {
   cpu_count: number;
   memory_total_gb: number;
   gpu_count: number;
+  hardware_detail?: Record<string, unknown>;
   updated_at: string;
 }
 
@@ -143,3 +144,34 @@ export interface ProbeResponse {
   message: string;
   asset?: ServerAsset | null;
 }
+
+export interface SELEvent {
+  id: number;
+  server_id: string;
+  record_id: string;
+  occurred_at: string;
+  severity: "info" | "warning" | "critical";
+  sensor_type: string;
+  message: string;
+  raw_json?: Record<string, unknown>;
+}
+
+export interface RackView extends Rack {
+  site_name: string;
+  server_count: number;
+  online_count: number;
+  partial_count: number;
+  down_count: number;
+  total_power_watts: number;
+  power_util_pct: number;
+  max_cpu_temp_c: number | null;
+  min_inlet_temp_c: number | null;
+  servers: ServerItem[];
+}
+
+export interface BatchImportResult {
+  created: number;
+  failed: number;
+  errors?: Array<{ index: number; bmc_ip: string; error: string }>;
+}
+

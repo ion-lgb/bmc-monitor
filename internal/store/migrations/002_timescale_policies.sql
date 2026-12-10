@@ -34,6 +34,9 @@ FROM host_metrics
 GROUP BY bucket, server_id
 WITH NO DATA;
 
+ALTER MATERIALIZED VIEW host_metrics_1m SET (timescaledb.materialized_only = false);
+ALTER MATERIALIZED VIEW host_metrics_1h SET (timescaledb.materialized_only = false);
+
 SELECT add_continuous_aggregate_policy('host_metrics_1m',
     start_offset => INTERVAL '2 hours',
     end_offset => INTERVAL '1 minute',

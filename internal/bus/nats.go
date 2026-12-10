@@ -15,12 +15,15 @@ import (
 )
 
 const (
-	StreamTelemetry    = "TELEMETRY"
-	SubjectTelemetry   = "bmc.telemetry.>"
-	KVCollectorBucket  = "collector_registry"
-	CollectorTTL       = 25 * time.Second
-	IngesterConsumer   = "ingester-telemetry"
-	ProbeSubjectPrefix = "bmc.cmd."
+	StreamTelemetry     = "TELEMETRY"
+	SubjectTelemetry    = "bmc.telemetry.>"
+	StreamSEL           = "SEL"
+	SubjectSEL          = "bmc.sel.>"
+	KVCollectorBucket   = "collector_registry"
+	CollectorTTL        = 25 * time.Second
+	IngesterConsumer    = "ingester-telemetry"
+	IngesterSELConsumer = "ingester-sel"
+	ProbeSubjectPrefix  = "bmc.cmd."
 )
 
 // Client 封装 NATS Core + JetStream + KV 操作。
@@ -69,6 +72,18 @@ func (c *Client) ensureInfra(ctx context.Context) error {
 		return fmt.Errorf("初始化 JetStream TELEMETRY 流失败: %w", err)
 	}
 
+	_, err = c.js.CreateOrUpdateStream(ctx, jetstream.StreamConfig{
+		Name:      StreamSEL,
+		Subjects:  []string{SubjectSEL},
+		Retention: jetstream.LimitsPolicy,
+		MaxAge:    24 * time.Hour,
+		MaxBytes:  1 * 1024 * 1024 * 1024, // 1GB SEL 缓冲
+		Storage:   jetstream.FileStorage,
+	})
+	if err != nil {
+		return fmt.Errorf("初始化 JetStream SEL 流失败: %w", err)
+	}
+
 	kv, err := c.js.CreateOrUpdateKeyValue(ctx, jetstream.KeyValueConfig{
 		Bucket:  KVCollectorBucket,
 		TTL:     CollectorTTL,
@@ -112,6 +127,28 @@ func (c *Client) EnsureIngesterConsumer(ctx context.Context) (jetstream.Consumer
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		AckWait:       30 * time.Second,
 		MaxAckPending: 4096,
+		DeliverPolicy: jetstream.DeliverAllPolicy,
+	})
+}
+
+// PublishSEL 发布增量 SEL 硬件事件日志批次到 JetStream。
+func (c *Client) PublishSEL(ctx context.Context, batch model.SELBatch) error {
+	payload, err := json.Marshal(batch)
+	if err != nil {
+		return err
+	}
+	subject := fmt.Sprintf("bmc.sel.%s.%s", sanitizeToken(batch.Zone), batch.ServerID.String())
+	_, err = c.js.Publish(ctx, subject, payload)
+	return err
+}
+
+// EnsureSELConsumer 获取或创建供 bmc-ingester 消费 SEL 日志的持久化 Pull Consumer。
+func (c *Client) EnsureSELConsumer(ctx context.Context) (jetstream.Consumer, error) {
+	return c.js.CreateOrUpdateConsumer(ctx, StreamSEL, jetstream.ConsumerConfig{
+		Durable:       IngesterSELConsumer,
+		AckPolicy:     jetstream.AckExplicitPolicy,
+		AckWait:       30 * time.Second,
+		MaxAckPending: 2048,
 		DeliverPolicy: jetstream.DeliverAllPolicy,
 	})
 }

@@ -169,7 +169,11 @@ func (m *MockDriver) Collect(_ context.Context, target model.CollectorTarget, in
 			MemoryTotalGB: prof.memGB,
 			GPUCount:      prof.gpuCount,
 			HardwareDetail: map[string]any{
-				"source": "mock-fru",
+				"source":         "mock-redfish-fru",
+				"psu_redundancy": "2x 1600W Platinum (Active/Active)",
+				"dimm_slots":     fmt.Sprintf("%d/%d Populated (%d GB DDR4/DDR5 ECC)", prof.memGB/32, 32, prof.memGB),
+				"storage_drives": "2x 960GB NVMe RAID1 + 4x 7.68TB NVMe",
+				"nics":           "2x 25GbE SFP28 + 1x 1GbE OOB",
 			},
 		}
 	}
@@ -186,6 +190,63 @@ func (m *MockDriver) Collect(_ context.Context, target model.CollectorTarget, in
 	}, nil
 }
 
+// CollectSEL 生成逼真的硬件 SEL 事件日志，便于本地演示与端到端测试 SEL 检索链路。
+func (m *MockDriver) CollectSEL(_ context.Context, target model.CollectorTarget, sinceRecordID string) ([]model.SELEvent, error) {
+	if strings.HasSuffix(target.BMCIP, ".250") {
+		return nil, fmt.Errorf("模拟故障：BMC 失联无法读取 SEL")
+	}
+	// 仿真主机仅产生一次初始历史事件集合，避免无意义刷屏
+	if sinceRecordID != "" {
+		return nil, nil
+	}
+
+	now := time.Now().UTC()
+	h := hashIP(target.BMCIP)
+	events := []model.SELEvent{
+		{
+			ServerID:   target.ServerID,
+			RecordID:   "1001",
+			OccurredAt: now.Add(-6 * time.Hour),
+			Severity:   "info",
+			SensorType: "System Boot Initiated",
+			Message:    "System Chassis: Power Up / BIOS POST Completed",
+			RawJSON:    map[string]any{"source": "mock"},
+		},
+		{
+			ServerID:   target.ServerID,
+			RecordID:   "1002",
+			OccurredAt: now.Add(-2 * time.Hour),
+			Severity:   "info",
+			SensorType: "Power Supply",
+			Message:    "PSU1/PSU2 Redundancy: Fully Redundant",
+			RawJSON:    map[string]any{"source": "mock"},
+		},
+	}
+	if h%2 == 0 {
+		events = append(events, model.SELEvent{
+			ServerID:   target.ServerID,
+			RecordID:   "1003",
+			OccurredAt: now.Add(-45 * time.Minute),
+			Severity:   "warning",
+			SensorType: "Memory",
+			Message:    "DIMM_A2: Correctable ECC Memory Error logged (Single-bit)",
+			RawJSON:    map[string]any{"source": "mock"},
+		})
+	}
+	if strings.HasSuffix(target.BMCIP, ".251") {
+		events = append(events, model.SELEvent{
+			ServerID:   target.ServerID,
+			RecordID:   "1004",
+			OccurredAt: now.Add(-15 * time.Minute),
+			Severity:   "critical",
+			SensorType: "Power Unit",
+			Message:    "DCMI Power Reading Sensor: Command not supported by BMC firmware",
+			RawJSON:    map[string]any{"source": "mock"},
+		})
+	}
+	return events, nil
+}
+
 func hashIP(ip string) uint32 {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(ip))
@@ -195,3 +256,4 @@ func hashIP(ip string) uint32 {
 func fptr(v float64) *float64 { return &v }
 func round1(v float64) float64 { return math.Round(v*10) / 10 }
 func round2(v float64) float64 { return math.Round(v*100) / 100 }
+

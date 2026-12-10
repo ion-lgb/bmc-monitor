@@ -1,14 +1,15 @@
 import { useEffect, useState } from "react";
-import { LayoutDashboard, Radio, Server } from "lucide-react";
+import { LayoutDashboard, Radio, Server, ServerCog } from "lucide-react";
 import { api } from "./api";
 import type { Site } from "./types";
 import { OverviewPage } from "./pages/OverviewPage";
+import { RackViewPage } from "./pages/RackViewPage";
 import { ServerDetailPage } from "./pages/ServerDetailPage";
 import { ServersPage } from "./pages/ServersPage";
 import { CollectorsPage } from "./pages/CollectorsPage";
 
-type Tab = "overview" | "servers" | "collectors";
-const RANGES = ["15m", "1h", "6h", "24h", "7d"];
+type Tab = "overview" | "racks" | "servers" | "collectors";
+const RANGES = ["15m", "1h", "6h", "24h", "7d", "30d"];
 
 export default function App() {
   const [tab, setTab] = useState<Tab>("overview");
@@ -17,16 +18,19 @@ export default function App() {
   const [siteId, setSiteId] = useState<string>("");
   const [range, setRange] = useState<string>("1h");
 
-  useEffect(() => {
+  const loadSites = () => {
     api
       .listSites()
       .then((res) => setSites(res.sites))
       .catch(() => {});
+  };
+
+  useEffect(() => {
+    loadSites();
   }, []);
 
   const openServer = (id: string) => {
     setSelectedServerId(id);
-    setTab("overview");
   };
 
   return (
@@ -42,12 +46,12 @@ export default function App() {
               }}
               className="flex items-center gap-2 text-left"
             >
-              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-500/20 font-mono text-xs font-bold text-sky-400 border border-sky-500/30">
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-sky-500/30 bg-sky-500/20 font-mono text-xs font-bold text-sky-400">
                 BM
               </span>
               <div>
                 <div className="text-sm font-semibold leading-tight text-slate-100">BMC Monitor v2</div>
-                <div className="text-[10px] text-slate-500">企业级带外硬件监控 · TimescaleDB + NATS</div>
+                <div className="text-[10px] text-slate-500">企业级带外硬件监控 · Redfish / IPMI / DCIM</div>
               </div>
             </button>
 
@@ -62,7 +66,16 @@ export default function App() {
                 label="机房总览"
               />
               <NavBtn
-                active={tab === "servers"}
+                active={tab === "racks" && !selectedServerId}
+                onClick={() => {
+                  setSelectedServerId(null);
+                  setTab("racks");
+                }}
+                icon={<ServerCog className="h-3.5 w-3.5" />}
+                label="机柜视图"
+              />
+              <NavBtn
+                active={tab === "servers" && !selectedServerId}
                 onClick={() => {
                   setSelectedServerId(null);
                   setTab("servers");
@@ -71,7 +84,7 @@ export default function App() {
                 label="服务器管理"
               />
               <NavBtn
-                active={tab === "collectors"}
+                active={tab === "collectors" && !selectedServerId}
                 onClick={() => {
                   setSelectedServerId(null);
                   setTab("collectors");
@@ -123,6 +136,12 @@ export default function App() {
           />
         ) : tab === "overview" ? (
           <OverviewPage siteId={siteId} range={range} onSelectServer={openServer} />
+        ) : tab === "racks" ? (
+          <RackViewPage
+            siteId={siteId}
+            onSelectServer={openServer}
+            onTopologyChanged={loadSites}
+          />
         ) : tab === "servers" ? (
           <ServersPage onSelectServer={openServer} />
         ) : (
