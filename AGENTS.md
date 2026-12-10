@@ -11,26 +11,31 @@ cmd/
   bmc-ingester/       NATS JetStream (TELEMETRY + SEL) -> TimescaleDB batch COPY ingester
   bmc-alerter/        Alert state machine + silence matcher + DingTalk/WeCom/Feishu/Webhook/SMTP
   bmc-allinone/       Single-process dev / small-scale entrypoint
+  bmc-migrate/        v1 (ipmi.yml + bmc-targets.json) -> v2 encrypted PostgreSQL migration CLI
+  bmc-bench/          1,000-server NATS/Ingester/API load & latency benchmark tool
 internal/
   alert/              Alert engine state machine & multi-channel notifiers
-  api/                HTTP handlers, RBAC/ShareToken middleware, SSE stream, validation
+  api/                HTTP handlers, RBAC/ShareToken middleware, gzip, SSE stream, validation
   auth/               Argon2id password hashing, HMAC-SHA256 session tokens, share tokens
   bus/                NATS JetStream streams, KV collector registry, probe RPC, realtime pub/sub
   collector/          Scheduler, Rendezvous sharding, drivers, normalizer
   config/             Environment helpers
   crypto/             AES-256-GCM credential encryption
   ingest/             JetStream pull consumer batch writer
+  migrate/            v1 YAML/JSON configuration parser & mapper
   model/              Shared domain structs and telemetry contracts
   store/              PostgreSQL + TimescaleDB repository & embedded SQL migrations
   webui/              Optional go:embed SPA filesystem
 web/                  React + TypeScript + Vite + Tailwind CSS v4 + ECharts
 deploy/               Docker Compose & multi-stage Dockerfiles
 docs/architecture.md  v2 architecture & phased roadmap
+docs/benchmark.md     1,000-server ingestion & API latency benchmark report
 ```
 
 ## Build & Test Commands
 
 ```bash
+go vet ./...
 go test -v -race ./...
 go build ./...
 cd web && npm run build

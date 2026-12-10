@@ -71,14 +71,39 @@ func (s *Store) Ping(ctx context.Context) error {
 	return s.pool.Ping(ctx)
 }
 
-// Migrate 执行内置 SQL 迁移。
+// MetricRowCounts 返回 host_metrics 与 sensor_metrics 当前总行数（供压测与运维观测使用）。
+func (s *Store) MetricRowCounts(ctx context.Context) (hostRows int64, sensorRows int64, err error) {
+	if err = s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM host_metrics`).Scan(&hostRows); err != nil {
+		return 0, 0, err
+	}
+	if err = s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM sensor_metrics`).Scan(&sensorRows); err != nil {
+		return 0, 0, err
+	}
+	return hostRows, sensorRows, nil
+}
+
+// Migrate 执行内置 SQL 迁移（使用 PostgreSQL Advisory Lock 串行化，防止多服务同时启动发生 DDL 竞态）。
 // 001_init.sql 建基础表与 Hypertable；002_timescale_policies.sql 逐条在事务外建连续聚合与压缩策略。
 func (s *Store) Migrate(ctx context.Context) error {
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("获取迁移连接失败: %w", err)
+	}
+	defer conn.Release()
+
+	const migrateLockKey int64 = 8824001
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, migrateLockKey); err != nil {
+		return fmt.Errorf("获取迁移分布式锁失败: %w", err)
+	}
+	defer func() {
+		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, migrateLockKey)
+	}()
+
 	initSQL, err := migrationsFS.ReadFile("migrations/001_init.sql")
 	if err != nil {
 		return fmt.Errorf("读取 001_init.sql 失败: %w", err)
 	}
-	if _, err := s.pool.Exec(ctx, string(initSQL)); err != nil {
+	if _, err := conn.Exec(ctx, string(initSQL)); err != nil {
 		return fmt.Errorf("执行 001_init.sql 失败: %w", err)
 	}
 
@@ -87,7 +112,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 		return fmt.Errorf("读取 002_timescale_policies.sql 失败: %w", err)
 	}
 	for _, stmt := range splitSQLStatements(string(policySQL)) {
-		if _, err := s.pool.Exec(ctx, stmt); err != nil {
+		if _, err := conn.Exec(ctx, stmt); err != nil {
 			// 幂等兼容：TimescaleDB 在重复设置压缩属性时会报 already enabled
 			if strings.Contains(strings.ToLower(err.Error()), "already") {
 				continue
@@ -451,6 +476,28 @@ func (s *Store) DeleteServer(ctx context.Context, id uuid.UUID) error {
 	return tx.Commit(ctx)
 }
 
+const serverListSelectSQL = `
+SELECT
+	s.id, s.zone_id, z.name, z.site_id, st.name,
+	s.rack_id, COALESCE(r.name, ''), s.u_pos,
+	s.hostname, s.bmc_ip, COALESCE(c.username, ''),
+	s.protocol_mode, s.ipmi_driver, s.ipmi_privilege, s.authcap,
+	s.enabled_collectors, s.tags, s.enabled, s.created_at, s.updated_at,
+	l.status, l.power_state, l.protocol_used, l.last_seen_at, l.scrape_duration_ms,
+	l.total_power_watts, l.inlet_temp_c, l.outlet_temp_c,
+	l.max_cpu_temp_c, l.max_gpu_temp_c, l.psu_efficiency_pct,
+	l.abnormal_sensor_count, l.last_error,
+	a.vendor, a.model, a.serial_number, a.bmc_firmware, a.bios_version,
+	a.cpu_model, a.cpu_count, a.memory_total_gb, a.gpu_count, NULL::jsonb, a.updated_at
+FROM servers s
+JOIN zones z ON z.id = s.zone_id
+JOIN sites st ON st.id = z.site_id
+LEFT JOIN racks r ON r.id = s.rack_id
+LEFT JOIN server_credentials c ON c.server_id = s.id
+LEFT JOIN server_live_state l ON l.server_id = s.id
+LEFT JOIN server_assets a ON a.server_id = s.id
+`
+
 const serverSelectSQL = `
 SELECT
 	s.id, s.zone_id, z.name, z.site_id, st.name,
@@ -507,8 +554,8 @@ func scanServerRow(rows pgx.Row) (*model.Server, error) {
 		return nil, err
 	}
 
-	srv.Tags = map[string]string{}
-	if len(tagsJSON) > 0 {
+	if len(tagsJSON) > 2 {
+		srv.Tags = map[string]string{}
 		_ = json.Unmarshal(tagsJSON, &srv.Tags)
 	}
 
@@ -546,19 +593,19 @@ func scanServerRow(rows pgx.Row) (*model.Server, error) {
 
 	if aVendor != nil {
 		asset := &model.ServerAsset{
-			ServerID:       srv.ID,
-			Vendor:         derefStr(aVendor),
-			Model:          derefStr(aModel),
-			SerialNumber:   derefStr(aSN),
-			BMCFirmware:    derefStr(aBMC),
-			BIOSVersion:    derefStr(aBIOS),
-			CPUModel:       derefStr(aCPUModel),
-			CPUCount:       derefInt(aCPUs),
-			MemoryTotalGB:  derefInt(aMemGB),
-			GPUCount:       derefInt(aGPUs),
-			HardwareDetail: map[string]any{},
+			ServerID:      srv.ID,
+			Vendor:        derefStr(aVendor),
+			Model:         derefStr(aModel),
+			SerialNumber:  derefStr(aSN),
+			BMCFirmware:   derefStr(aBMC),
+			BIOSVersion:   derefStr(aBIOS),
+			CPUModel:      derefStr(aCPUModel),
+			CPUCount:      derefInt(aCPUs),
+			MemoryTotalGB: derefInt(aMemGB),
+			GPUCount:      derefInt(aGPUs),
 		}
-		if len(aDetailJSON) > 0 {
+		if len(aDetailJSON) > 2 {
+			asset.HardwareDetail = map[string]any{}
 			_ = json.Unmarshal(aDetailJSON, &asset.HardwareDetail)
 		}
 		if aUpdated != nil {
@@ -583,7 +630,7 @@ func (s *Store) ListServers(ctx context.Context, siteID *uuid.UUID, zoneName str
 		args = append(args, zoneName)
 		conds = append(conds, fmt.Sprintf("z.name = $%d", len(args)))
 	}
-	q := serverSelectSQL
+	q := serverListSelectSQL
 	if len(conds) > 0 {
 		q += " WHERE " + strings.Join(conds, " AND ")
 	}
@@ -595,7 +642,7 @@ func (s *Store) ListServers(ctx context.Context, siteID *uuid.UUID, zoneName str
 	}
 	defer rows.Close()
 
-	var out []model.Server
+	out := make([]model.Server, 0, 64)
 	for rows.Next() {
 		srv, err := scanServerRow(rows)
 		if err != nil {
@@ -741,15 +788,19 @@ func (s *Store) IngestTelemetryBatches(ctx context.Context, batches []model.Tele
 		}
 	}
 
-	// 2) 更新热态表 server_live_state 与资产表 server_assets
+	// 2) 使用 pgx.Batch 流水线批量更新热态表 server_live_state 与资产表 server_assets
+	// 使用 WHERE EXISTS 防止已删除主机触发外键错误中止事务（SQLSTATE 25P02）
+	pgBatch := &pgx.Batch{}
 	for _, b := range latestByServer {
-		_, err = tx.Exec(ctx, `
+		pgBatch.Queue(`
 			INSERT INTO server_live_state (
 				server_id, status, power_state, protocol_used, last_seen_at,
 				scrape_duration_ms, total_power_watts, inlet_temp_c, outlet_temp_c,
 				max_cpu_temp_c, max_gpu_temp_c, psu_efficiency_pct,
 				abnormal_sensor_count, last_error
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+			)
+			SELECT $1::uuid,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14
+			WHERE EXISTS (SELECT 1 FROM servers WHERE id = $1::uuid)
 			ON CONFLICT (server_id) DO UPDATE SET
 				status=EXCLUDED.status,
 				power_state=EXCLUDED.power_state,
@@ -769,24 +820,19 @@ func (s *Store) IngestTelemetryBatches(ctx context.Context, batches []model.Tele
 			b.Summary.MaxCPUTempC, b.Summary.MaxGPUTempC, b.Summary.PSUEfficiencyPct,
 			b.Summary.AbnormalSensorCount, b.Scrape.Error,
 		)
-		if err != nil {
-			// 服务器可能刚被删除，忽略外键冲突
-			if strings.Contains(err.Error(), "foreign key") {
-				continue
-			}
-			return fmt.Errorf("更新 server_live_state 失败: %w", err)
-		}
 
 		if b.Asset != nil {
 			detailJSON, _ := json.Marshal(b.Asset.HardwareDetail)
 			if len(detailJSON) == 0 {
 				detailJSON = []byte("{}")
 			}
-			_, err = tx.Exec(ctx, `
+			pgBatch.Queue(`
 				INSERT INTO server_assets (
 					server_id, vendor, model, serial_number, bmc_firmware, bios_version,
 					cpu_model, cpu_count, memory_total_gb, gpu_count, hardware_detail, updated_at
-				) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NOW())
+				)
+				SELECT $1::uuid,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NOW()
+				WHERE EXISTS (SELECT 1 FROM servers WHERE id = $1::uuid)
 				ON CONFLICT (server_id) DO UPDATE SET
 					vendor=CASE WHEN EXCLUDED.vendor <> '' THEN EXCLUDED.vendor ELSE server_assets.vendor END,
 					model=CASE WHEN EXCLUDED.model <> '' THEN EXCLUDED.model ELSE server_assets.model END,
@@ -803,10 +849,18 @@ func (s *Store) IngestTelemetryBatches(ctx context.Context, batches []model.Tele
 				b.Asset.BMCFirmware, b.Asset.BIOSVersion, b.Asset.CPUModel,
 				b.Asset.CPUCount, b.Asset.MemoryTotalGB, b.Asset.GPUCount, detailJSON,
 			)
-			if err != nil && !strings.Contains(err.Error(), "foreign key") {
-				return fmt.Errorf("更新 server_assets 失败: %w", err)
-			}
 		}
+	}
+
+	br := tx.SendBatch(ctx, pgBatch)
+	for i := 0; i < pgBatch.Len(); i++ {
+		if _, err := br.Exec(); err != nil {
+			_ = br.Close()
+			return fmt.Errorf("批量更新热态/资产表失败: %w", err)
+		}
+	}
+	if err := br.Close(); err != nil {
+		return fmt.Errorf("关闭批量更新结果集失败: %w", err)
 	}
 
 	return tx.Commit(ctx)

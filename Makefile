@@ -15,6 +15,8 @@ build: web-build
 	go build -o bin/bmc-ingester ./cmd/bmc-ingester
 	go build -o bin/bmc-alerter ./cmd/bmc-alerter
 	go build -o bin/bmc-allinone ./cmd/bmc-allinone
+	go build -o bin/bmc-migrate ./cmd/bmc-migrate
+	go build -o bin/bmc-bench ./cmd/bmc-bench
 
 infra-up:
 	docker compose -f deploy/docker-compose.yml up -d timescaledb nats

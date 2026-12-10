@@ -37,14 +37,12 @@ func (s *Store) IngestSELBatches(ctx context.Context, batches []model.SELBatch) 
 			}
 			_, err := tx.Exec(ctx, `
 				INSERT INTO sel_events (server_id, record_id, occurred_at, severity, sensor_type, message, raw_json)
-				VALUES ($1, $2, $3, $4, $5, $6, $7)
+				SELECT $1::uuid, $2, $3, $4, $5, $6, $7
+				WHERE EXISTS (SELECT 1 FROM servers WHERE id = $1::uuid)
 				ON CONFLICT (server_id, record_id, occurred_at) DO NOTHING`,
 				ev.ServerID, ev.RecordID, ev.OccurredAt, ev.Severity, ev.SensorType, ev.Message, rawJSON,
 			)
 			if err != nil {
-				if strings.Contains(err.Error(), "foreign key") {
-					continue
-				}
 				return fmt.Errorf("写入 sel_events 失败: %w", err)
 			}
 		}

@@ -1,9 +1,11 @@
 package api
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -11,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -55,7 +58,7 @@ func New(st *store.Store, b *bus.Client, opts Options) *Server {
 }
 
 func (s *Server) Handler() http.Handler {
-	return withCORS(withRequestLog(s.mux))
+	return withCORS(withGzip(withRequestLog(s.mux)))
 }
 
 func (s *Server) registerRoutes() {
@@ -768,5 +771,72 @@ func withRequestLog(next http.Handler) http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			slog.Debug("HTTP", "method", r.Method, "path", r.URL.Path, "ms", time.Since(start).Milliseconds())
 		}
+	})
+}
+
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return w
+	},
+}
+
+type gzipResponseWriter struct {
+	http.ResponseWriter
+	gz          *gzip.Writer
+	wroteHeader bool
+	noBody      bool
+	wroteBody   bool
+}
+
+func (g *gzipResponseWriter) WriteHeader(status int) {
+	if g.wroteHeader {
+		return
+	}
+	g.wroteHeader = true
+	if status == http.StatusNoContent || status == http.StatusNotModified || (status >= 100 && status < 200) {
+		g.noBody = true
+		g.Header().Del("Content-Encoding")
+	} else {
+		g.Header().Del("Content-Length")
+		g.Header().Set("Content-Encoding", "gzip")
+	}
+	g.ResponseWriter.WriteHeader(status)
+}
+
+func (g *gzipResponseWriter) Write(b []byte) (int, error) {
+	if !g.wroteHeader {
+		g.WriteHeader(http.StatusOK)
+	}
+	if g.noBody {
+		return 0, nil
+	}
+	g.wroteBody = true
+	return g.gz.Write(b)
+}
+
+func withGzip(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// SSE 长连接流必须直通以保留 http.Flusher 语义；非 gzip 客户端或预检请求直接跳过
+		if r.URL.Path == "/api/v1/events/stream" ||
+			r.Method == http.MethodHead ||
+			r.Method == http.MethodOptions ||
+			!strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		gz := gzipWriterPool.Get().(*gzip.Writer)
+		gz.Reset(w)
+		gw := &gzipResponseWriter{ResponseWriter: w, gz: gz}
+		defer func() {
+			if gw.wroteBody {
+				_ = gz.Close()
+			}
+			gz.Reset(io.Discard)
+			gzipWriterPool.Put(gz)
+		}()
+
+		w.Header().Add("Vary", "Accept-Encoding")
+		next.ServeHTTP(gw, r)
 	})
 }
