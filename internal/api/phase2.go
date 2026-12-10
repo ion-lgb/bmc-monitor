@@ -46,6 +46,7 @@ func (s *Server) handleRackViews(w http.ResponseWriter, r *http.Request) {
 		}
 		siteID = &id
 	}
+	siteID = effectiveSiteID(r, siteID)
 	views, err := s.store.GetRackViews(r.Context(), siteID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -96,6 +97,9 @@ func (s *Server) handleBatchCreateServers(w http.ResponseWriter, r *http.Request
 	for z := range touchedZones {
 		_ = s.bus.NotifyTargetsChanged(z)
 	}
+	s.store.WriteAuditLog(r.Context(), actorName(r), "server.batch_import", "servers", map[string]any{
+		"created": res.Created, "failed": res.Failed,
+	})
 	writeJSON(w, http.StatusOK, res)
 }
 

@@ -6,13 +6,16 @@
 
 ```text
 cmd/
-  bmc-api/            Control plane REST API + SPA static hosting
+  bmc-api/            Control plane REST API + SSE + RBAC + SPA static hosting
   bmc-collector/      Distributed zone collector (Redfish -> go-ipmi -> freeipmi fallback + Mock + SEL)
   bmc-ingester/       NATS JetStream (TELEMETRY + SEL) -> TimescaleDB batch COPY ingester
+  bmc-alerter/        Alert state machine + silence matcher + DingTalk/WeCom/Feishu/Webhook/SMTP
   bmc-allinone/       Single-process dev / small-scale entrypoint
 internal/
-  api/                HTTP handlers, validation, CORS/logging middleware
-  bus/                NATS JetStream streams, KV collector registry, probe RPC
+  alert/              Alert engine state machine & multi-channel notifiers
+  api/                HTTP handlers, RBAC/ShareToken middleware, SSE stream, validation
+  auth/               Argon2id password hashing, HMAC-SHA256 session tokens, share tokens
+  bus/                NATS JetStream streams, KV collector registry, probe RPC, realtime pub/sub
   collector/          Scheduler, Rendezvous sharding, drivers, normalizer
   config/             Environment helpers
   crypto/             AES-256-GCM credential encryption

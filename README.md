@@ -7,15 +7,15 @@
 
 ---
 
-## 核心特性（Phase 1 & Phase 2 已实现）
+## 核心特性（Phase 1–3 已实现）
 
 - **Redfish + IPMI 双协议自动回退**：`auto` 模式优先走只读 **Redfish (HTTPS)**，不可达/不支持时自动回退至纯 Go 高并发 **`go-ipmi`**，老旧或特殊厂商（`authcap` / IPMI 1.5）兜底回退到 **`freeipmi`** CLI。
 - **全链路消息队列解耦**：`bmc-collector` → **NATS JetStream**（`TELEMETRY` + `SEL` 双流）→ `bmc-ingester`（微批 `COPY` 入库）→ **PostgreSQL + TimescaleDB**（Hypertable + `1m`/`1h` 连续聚合自动路由 + 自动压缩与保留策略）。
 - **分布式 Zone 自动分片**：同一带外网段（Zone）部署多个 `bmc-collector` 时，基于 NATS KV 心跳与 Rendezvous 一致性哈希自动分片与故障转移。
+- **自研告警引擎 (`bmc-alerter`)**：`Normal → Pending → Firing → Resolved` 状态机（重启持久化不丢状态）、预置 8 条核心硬件规则、支持按机房/Zone 覆写阈值、维护静默窗口（Silence）、**钉钉（官方 `timestamp\nsecret` 加签）/ 企业微信（UTF-8 字节安全截断）/ 飞书 / 通用 Webhook / SMTP** 一键测试投递，并通过 **SSE** 实时推送前端弹窗与角标。
+- **企业级安全与 RBAC**：Argon2id 密码哈希 + HMAC-SHA256 HttpOnly 会话 Cookie + 三级角色（`admin` / `operator` / `viewer`）+ 可控过期与机房作用域的 **只读大屏分享链接（Share Token）** + 全量操作审计日志；BMC 凭据与通知密钥均经 **AES-256-GCM** 加密落库，Collector 凭据仅驻留内存零落盘。
 - **SEL 硬件事件日志与 FRU 资产发现**：独立低频通道增量同步 SEL 日志，支持按级别检索；自动发现厂商/机型/序列号/BMC 固件/BIOS/CPU/内存/GPU 与扩展硬件明细。
-- **纯内存零落盘凭据**：BMC 密码在库内以 **AES-256-GCM** 加密保存；Collector 凭 Zone Token 拉取目标后仅驻留内存，绝不写宿主机文件。
-- **保存前实时探测（NATS RPC）与批量导入**：网页点击「先实时探测」，控制面经 NATS Request-Reply 路由到目标 Zone 的在线 Collector 实测连通性；支持 CSV 一键批量纳管。
-- **自研 React + ECharts DCIM 面板**：机房总览（逐样本积分耗电/电费/碳排）、**DCIM 机柜视图**（U 位排布与功耗预算进度条）、单机硬件详情（监控曲线 + SEL 日志 + FRU 资产）、服务器管理与采集器健康监控。
+- **自研 React + ECharts DCIM 面板**：机房总览（逐样本积分耗电/电费/碳排）、DCIM 机柜视图、单机硬件详情（监控曲线 + SEL 日志 + FRU 资产）、告警中心、服务器管理（实时探测 + CSV 批量导入）、采集器状态与安全权限后台。
 
 详细架构设计与 Phase 1–4 路线图见 [docs/architecture.md](docs/architecture.md)。
 

@@ -13,6 +13,7 @@ build: web-build
 	go build -o bin/bmc-api ./cmd/bmc-api
 	go build -o bin/bmc-collector ./cmd/bmc-collector
 	go build -o bin/bmc-ingester ./cmd/bmc-ingester
+	go build -o bin/bmc-alerter ./cmd/bmc-alerter
 	go build -o bin/bmc-allinone ./cmd/bmc-allinone
 
 infra-up:

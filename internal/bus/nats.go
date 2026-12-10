@@ -153,6 +153,33 @@ func (c *Client) EnsureSELConsumer(ctx context.Context) (jetstream.Consumer, err
 	})
 }
 
+// EnsureAlerterConsumer 获取或创建供 bmc-alerter 评估实时遥测的持久化 Pull Consumer。
+func (c *Client) EnsureAlerterConsumer(ctx context.Context) (jetstream.Consumer, error) {
+	return c.js.CreateOrUpdateConsumer(ctx, StreamTelemetry, jetstream.ConsumerConfig{
+		Durable:       "alerter-eval",
+		AckPolicy:     jetstream.AckExplicitPolicy,
+		AckWait:       30 * time.Second,
+		MaxAckPending: 4096,
+		DeliverPolicy: jetstream.DeliverNewPolicy,
+	})
+}
+
+// PublishRealtimeEvent 将实时告警/状态变更事件发布到 NATS Core，供 bmc-api SSE 推送给前端浏览器。
+func (c *Client) PublishRealtimeEvent(ev model.RealtimeEvent) error {
+	payload, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	return c.nc.Publish("bmc.events.realtime", payload)
+}
+
+// SubscribeRealtimeEvents 在 bmc-api 端订阅实时事件流。
+func (c *Client) SubscribeRealtimeEvents(fn func([]byte)) (*nats.Subscription, error) {
+	return c.nc.Subscribe("bmc.events.realtime", func(msg *nats.Msg) {
+		fn(msg.Data)
+	})
+}
+
 // PutCollectorHeartbeat 写入/续约采集器心跳到 NATS KV。
 func (c *Client) PutCollectorHeartbeat(ctx context.Context, hb model.CollectorHeartbeat) error {
 	hb.LastBeatAt = time.Now().UTC()

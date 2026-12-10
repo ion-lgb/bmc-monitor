@@ -16,27 +16,39 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/ion-lgb/bmc-monitor/internal/auth"
 	"github.com/ion-lgb/bmc-monitor/internal/bus"
 	"github.com/ion-lgb/bmc-monitor/internal/model"
 	"github.com/ion-lgb/bmc-monitor/internal/store"
 	"github.com/ion-lgb/bmc-monitor/internal/webui"
 )
 
+// Options 配置控制面 HTTP 服务。
+type Options struct {
+	StaticDir    string
+	Tokens       *auth.TokenManager
+	CookieSecure bool
+}
+
 // Server 是控制面 HTTP API 与静态前端服务。
 type Server struct {
-	store     *store.Store
-	bus       *bus.Client
-	staticDir string
-	mux       *http.ServeMux
+	store        *store.Store
+	bus          *bus.Client
+	tokens       *auth.TokenManager
+	staticDir    string
+	cookieSecure bool
+	mux          *http.ServeMux
 }
 
 // New 创建 API 服务实例。
-func New(st *store.Store, b *bus.Client, staticDir string) *Server {
+func New(st *store.Store, b *bus.Client, opts Options) *Server {
 	s := &Server{
-		store:     st,
-		bus:       b,
-		staticDir: staticDir,
-		mux:       http.NewServeMux(),
+		store:        st,
+		bus:          b,
+		tokens:       opts.Tokens,
+		staticDir:    opts.StaticDir,
+		cookieSecure: opts.CookieSecure,
+		mux:          http.NewServeMux(),
 	}
 	s.registerRoutes()
 	return s
@@ -47,39 +59,66 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) registerRoutes() {
+	// 公开接口（健康检查、登录与分布式采集器认证拉取）
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
-
-	// 拓扑管理
-	s.mux.HandleFunc("GET /api/v1/sites", s.handleListSites)
-	s.mux.HandleFunc("POST /api/v1/sites", s.handleCreateSite)
-	s.mux.HandleFunc("DELETE /api/v1/sites/{id}", s.handleDeleteSite)
-	s.mux.HandleFunc("GET /api/v1/racks", s.handleListRacks)
-	s.mux.HandleFunc("POST /api/v1/racks", s.handleCreateRack)
-	s.mux.HandleFunc("DELETE /api/v1/racks/{id}", s.handleDeleteRack)
-	s.mux.HandleFunc("GET /api/v1/racks/view", s.handleRackViews)
-	s.mux.HandleFunc("GET /api/v1/zones", s.handleListZones)
-	s.mux.HandleFunc("POST /api/v1/zones", s.handleCreateZone)
-	s.mux.HandleFunc("DELETE /api/v1/zones/{id}", s.handleDeleteZone)
-	s.mux.HandleFunc("GET /api/v1/collectors", s.handleListCollectors)
-
-	// 服务器管理与实时探测
-	s.mux.HandleFunc("GET /api/v1/servers", s.handleListServers)
-	s.mux.HandleFunc("POST /api/v1/servers", s.handleCreateServer)
-	s.mux.HandleFunc("POST /api/v1/servers/batch", s.handleBatchCreateServers)
-	s.mux.HandleFunc("POST /api/v1/servers/probe", s.handleProbeServer)
-	s.mux.HandleFunc("GET /api/v1/servers/{id}", s.handleGetServer)
-	s.mux.HandleFunc("PUT /api/v1/servers/{id}", s.handleUpdateServer)
-	s.mux.HandleFunc("DELETE /api/v1/servers/{id}", s.handleDeleteServer)
-
-	// 供分布式 bmc-collector 拉取所属 Zone 目标清单（凭据仅走内存）
+	s.mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
+	s.mux.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
+	s.mux.HandleFunc("GET /api/v1/auth/me", s.handleMe)
 	s.mux.HandleFunc("GET /api/v1/collector/targets", s.handleCollectorTargets)
 
-	// 总览、时序与 SEL 事件日志查询
-	s.mux.HandleFunc("GET /api/v1/overview/summary", s.handleOverviewSummary)
-	s.mux.HandleFunc("GET /api/v1/overview/power-series", s.handleOverviewPowerSeries)
-	s.mux.HandleFunc("GET /api/v1/servers/{id}/metrics", s.handleServerMetrics)
-	s.mux.HandleFunc("GET /api/v1/servers/{id}/sensors", s.handleServerSensors)
-	s.mux.HandleFunc("GET /api/v1/servers/{id}/sel", s.handleServerSEL)
+	// 拓扑管理（只读接口允许 Share Token；增删需要 operator）
+	s.mux.HandleFunc("GET /api/v1/sites", s.requireAuth(model.RoleViewer, true, s.handleListSites))
+	s.mux.HandleFunc("POST /api/v1/sites", s.requireAuth(model.RoleOperator, false, s.handleCreateSite))
+	s.mux.HandleFunc("DELETE /api/v1/sites/{id}", s.requireAuth(model.RoleAdmin, false, s.handleDeleteSite))
+	s.mux.HandleFunc("GET /api/v1/racks", s.requireAuth(model.RoleViewer, true, s.handleListRacks))
+	s.mux.HandleFunc("POST /api/v1/racks", s.requireAuth(model.RoleOperator, false, s.handleCreateRack))
+	s.mux.HandleFunc("DELETE /api/v1/racks/{id}", s.requireAuth(model.RoleOperator, false, s.handleDeleteRack))
+	s.mux.HandleFunc("GET /api/v1/racks/view", s.requireAuth(model.RoleViewer, true, s.handleRackViews))
+	s.mux.HandleFunc("GET /api/v1/zones", s.requireAuth(model.RoleViewer, false, s.handleListZones))
+	s.mux.HandleFunc("POST /api/v1/zones", s.requireAuth(model.RoleAdmin, false, s.handleCreateZone))
+	s.mux.HandleFunc("DELETE /api/v1/zones/{id}", s.requireAuth(model.RoleAdmin, false, s.handleDeleteZone))
+	s.mux.HandleFunc("GET /api/v1/collectors", s.requireAuth(model.RoleViewer, false, s.handleListCollectors))
+
+	// 服务器管理与实时探测
+	s.mux.HandleFunc("GET /api/v1/servers", s.requireAuth(model.RoleViewer, true, s.handleListServers))
+	s.mux.HandleFunc("POST /api/v1/servers", s.requireAuth(model.RoleOperator, false, s.handleCreateServer))
+	s.mux.HandleFunc("POST /api/v1/servers/batch", s.requireAuth(model.RoleOperator, false, s.handleBatchCreateServers))
+	s.mux.HandleFunc("POST /api/v1/servers/probe", s.requireAuth(model.RoleOperator, false, s.handleProbeServer))
+	s.mux.HandleFunc("GET /api/v1/servers/{id}", s.requireAuth(model.RoleViewer, true, s.handleGetServer))
+	s.mux.HandleFunc("PUT /api/v1/servers/{id}", s.requireAuth(model.RoleOperator, false, s.handleUpdateServer))
+	s.mux.HandleFunc("DELETE /api/v1/servers/{id}", s.requireAuth(model.RoleOperator, false, s.handleDeleteServer))
+
+	// 总览、时序、SEL 与实时 SSE 推送（允许只读大屏 Share Token）
+	s.mux.HandleFunc("GET /api/v1/overview/summary", s.requireAuth(model.RoleViewer, true, s.handleOverviewSummary))
+	s.mux.HandleFunc("GET /api/v1/overview/power-series", s.requireAuth(model.RoleViewer, true, s.handleOverviewPowerSeries))
+	s.mux.HandleFunc("GET /api/v1/servers/{id}/metrics", s.requireAuth(model.RoleViewer, true, s.handleServerMetrics))
+	s.mux.HandleFunc("GET /api/v1/servers/{id}/sensors", s.requireAuth(model.RoleViewer, true, s.handleServerSensors))
+	s.mux.HandleFunc("GET /api/v1/servers/{id}/sel", s.requireAuth(model.RoleViewer, true, s.handleServerSEL))
+	s.mux.HandleFunc("GET /api/v1/events/stream", s.requireAuth(model.RoleViewer, true, s.handleEventsStream))
+
+	// 告警中心（规则/静默需 operator，通知渠道涉及密钥需 admin）
+	s.mux.HandleFunc("GET /api/v1/alert-events", s.requireAuth(model.RoleViewer, true, s.handleListAlertEvents))
+	s.mux.HandleFunc("GET /api/v1/alert-rules", s.requireAuth(model.RoleViewer, false, s.handleListAlertRules))
+	s.mux.HandleFunc("POST /api/v1/alert-rules", s.requireAuth(model.RoleOperator, false, s.handleCreateAlertRule))
+	s.mux.HandleFunc("PUT /api/v1/alert-rules/{id}", s.requireAuth(model.RoleOperator, false, s.handleUpdateAlertRule))
+	s.mux.HandleFunc("DELETE /api/v1/alert-rules/{id}", s.requireAuth(model.RoleOperator, false, s.handleDeleteAlertRule))
+	s.mux.HandleFunc("GET /api/v1/alert-silences", s.requireAuth(model.RoleViewer, false, s.handleListAlertSilences))
+	s.mux.HandleFunc("POST /api/v1/alert-silences", s.requireAuth(model.RoleOperator, false, s.handleCreateAlertSilence))
+	s.mux.HandleFunc("DELETE /api/v1/alert-silences/{id}", s.requireAuth(model.RoleOperator, false, s.handleDeleteAlertSilence))
+	s.mux.HandleFunc("GET /api/v1/notification-channels", s.requireAuth(model.RoleAdmin, false, s.handleListNotificationChannels))
+	s.mux.HandleFunc("POST /api/v1/notification-channels", s.requireAuth(model.RoleAdmin, false, s.handleCreateNotificationChannel))
+	s.mux.HandleFunc("DELETE /api/v1/notification-channels/{id}", s.requireAuth(model.RoleAdmin, false, s.handleDeleteNotificationChannel))
+	s.mux.HandleFunc("POST /api/v1/notification-channels/{id}/test", s.requireAuth(model.RoleAdmin, false, s.handleTestNotificationChannel))
+
+	// 用户管理、只读分享令牌与审计日志（仅 admin）
+	s.mux.HandleFunc("GET /api/v1/users", s.requireAuth(model.RoleAdmin, false, s.handleListUsers))
+	s.mux.HandleFunc("POST /api/v1/users", s.requireAuth(model.RoleAdmin, false, s.handleCreateUser))
+	s.mux.HandleFunc("PUT /api/v1/users/{id}", s.requireAuth(model.RoleAdmin, false, s.handleUpdateUser))
+	s.mux.HandleFunc("DELETE /api/v1/users/{id}", s.requireAuth(model.RoleAdmin, false, s.handleDeleteUser))
+	s.mux.HandleFunc("GET /api/v1/share-tokens", s.requireAuth(model.RoleAdmin, false, s.handleListShareTokens))
+	s.mux.HandleFunc("POST /api/v1/share-tokens", s.requireAuth(model.RoleAdmin, false, s.handleCreateShareToken))
+	s.mux.HandleFunc("DELETE /api/v1/share-tokens/{id}", s.requireAuth(model.RoleAdmin, false, s.handleDeleteShareToken))
+	s.mux.HandleFunc("GET /api/v1/audit-logs", s.requireAuth(model.RoleAdmin, false, s.handleListAuditLogs))
 
 	// 前端 SPA 托管
 	s.mux.Handle("/", s.spaHandler())
@@ -277,6 +316,7 @@ func (s *Server) handleListServers(w http.ResponseWriter, r *http.Request) {
 		}
 		siteID = &id
 	}
+	siteID = effectiveSiteID(r, siteID)
 	zoneName := strings.TrimSpace(r.URL.Query().Get("zone"))
 	items, err := s.store.ListServers(r.Context(), siteID, zoneName)
 	if err != nil {
@@ -304,6 +344,10 @@ func (s *Server) handleGetServer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if p := currentPrincipal(r); p != nil && p.IsShare && p.ScopedSiteID != nil && item.SiteID != *p.ScopedSiteID {
+		writeError(w, http.StatusForbidden, "分享链接仅限查看指定机房服务器")
+		return
+	}
 	writeJSON(w, http.StatusOK, item)
 }
 
@@ -324,6 +368,7 @@ func (s *Server) handleCreateServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.bus.NotifyTargetsChanged(created.ZoneName)
+	s.store.WriteAuditLog(r.Context(), actorName(r), "server.create", created.BMCIP, map[string]any{"id": created.ID, "hostname": created.Hostname})
 	writeJSON(w, http.StatusCreated, created)
 }
 
@@ -353,6 +398,7 @@ func (s *Server) handleUpdateServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.bus.NotifyTargetsChanged(updated.ZoneName)
+	s.store.WriteAuditLog(r.Context(), actorName(r), "server.update", updated.BMCIP, map[string]any{"id": updated.ID})
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -376,6 +422,7 @@ func (s *Server) handleDeleteServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.bus.NotifyTargetsChanged(existing.ZoneName)
+	s.store.WriteAuditLog(r.Context(), actorName(r), "server.delete", existing.BMCIP, map[string]any{"id": id})
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
 }
 
@@ -453,6 +500,7 @@ func (s *Server) handleOverviewSummary(w http.ResponseWriter, r *http.Request) {
 		}
 		siteID = &id
 	}
+	siteID = effectiveSiteID(r, siteID)
 	summary, err := s.store.GetOverviewSummary(r.Context(), siteID, r.URL.Query().Get("range"))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -471,6 +519,7 @@ func (s *Server) handleOverviewPowerSeries(w http.ResponseWriter, r *http.Reques
 		}
 		siteID = &id
 	}
+	siteID = effectiveSiteID(r, siteID)
 	points, err := s.store.GetOverviewPowerSeries(r.Context(), siteID, r.URL.Query().Get("range"))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -703,7 +752,7 @@ func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Zone-Token")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Zone-Token, X-Share-Token")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return

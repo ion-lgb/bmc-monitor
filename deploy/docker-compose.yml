@@ -44,6 +44,9 @@ services:
       DATABASE_URL: postgres://bmc:${POSTGRES_PASSWORD:-bmcpass}@timescaledb:5432/bmc_monitor?sslmode=disable
       NATS_URL: nats://nats:4222
       MASTER_KEY: ${MASTER_KEY:-dev-insecure-master-key-change-me}
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin123}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
       LISTEN_ADDR: ":8080"
       TZ: Asia/Shanghai
     ports:
@@ -59,6 +62,23 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile.ingester
     container_name: bmc-ingester
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://bmc:${POSTGRES_PASSWORD:-bmcpass}@timescaledb:5432/bmc_monitor?sslmode=disable
+      NATS_URL: nats://nats:4222
+      MASTER_KEY: ${MASTER_KEY:-dev-insecure-master-key-change-me}
+      TZ: Asia/Shanghai
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+
+  bmc-alerter:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.alerter
+    container_name: bmc-alerter
     restart: unless-stopped
     environment:
       DATABASE_URL: postgres://bmc:${POSTGRES_PASSWORD:-bmcpass}@timescaledb:5432/bmc_monitor?sslmode=disable

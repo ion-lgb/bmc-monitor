@@ -7,11 +7,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/ion-lgb/bmc-monitor/internal/alert"
 	"github.com/ion-lgb/bmc-monitor/internal/api"
+	"github.com/ion-lgb/bmc-monitor/internal/auth"
 	"github.com/ion-lgb/bmc-monitor/internal/bus"
 	"github.com/ion-lgb/bmc-monitor/internal/collector"
 	"github.com/ion-lgb/bmc-monitor/internal/config"
@@ -40,6 +43,9 @@ func main() {
 	staticDir := config.Env("STATIC_DIR", "")
 	zone := config.Env("COLLECTOR_ZONE", "default-zone")
 	seedCount := config.EnvInt("SEED_MOCK_SERVERS", 0)
+	adminUser := config.Env("ADMIN_USER", "admin")
+	adminPass := config.Env("ADMIN_PASSWORD", "admin123")
+	cookieSecure := strings.EqualFold(config.Env("COOKIE_SECURE", "false"), "true")
 
 	cipher, err := crypto.NewCipher(masterKey, 1)
 	if err != nil {
@@ -58,6 +64,13 @@ func main() {
 		slog.Error("执行数据库迁移失败", "err", err)
 		os.Exit(1)
 	}
+	if err := st.EnsureDefaultAlertRules(ctx); err != nil {
+		slog.Warn("初始化默认告警规则失败", "err", err)
+	}
+	if err := st.EnsureBootstrapAdmin(ctx, adminUser, adminPass); err != nil {
+		slog.Error("初始化管理员账号失败", "err", err)
+		os.Exit(1)
+	}
 
 	if seedCount > 0 {
 		seedMockServers(ctx, st, seedCount)
@@ -72,7 +85,7 @@ func main() {
 
 	var wg sync.WaitGroup
 
-	// 1) 启动 Ingester
+	// 1) 启动 Ingester（TELEMETRY + SEL）
 	ing := ingest.New(b, st)
 	wg.Add(1)
 	go func() {
@@ -82,7 +95,17 @@ func main() {
 		}
 	}()
 
-	// 2) 启动内置本地 Collector
+	// 2) 启动内置告警引擎 Alerter
+	alerter := alert.NewEngine(b, st)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if err := alerter.Run(ctx); err != nil {
+			slog.Error("Alerter 异常退出", "err", err)
+		}
+	}()
+
+	// 3) 启动内置本地 Collector
 	sched := collector.NewScheduler(collector.Config{
 		CollectorID:    "col-allinone-local",
 		Zone:           zone,
@@ -98,8 +121,12 @@ func main() {
 		}
 	}()
 
-	// 3) 启动 API + 静态前端
-	srv := api.New(st, b, staticDir)
+	// 4) 启动 API + 静态前端
+	srv := api.New(st, b, api.Options{
+		StaticDir:    staticDir,
+		Tokens:       auth.NewTokenManager(masterKey, 24*time.Hour),
+		CookieSecure: cookieSecure,
+	})
 	httpSrv := &http.Server{
 		Addr:              listenAddr,
 		Handler:           srv.Handler(),
@@ -113,7 +140,7 @@ func main() {
 		_ = httpSrv.Shutdown(shutCtx)
 	}()
 
-	slog.Info("bmc-allinone 已启动（API + Ingester + Collector）", "addr", listenAddr, "zone", zone)
+	slog.Info("bmc-allinone 已启动（API + Ingester + Alerter + Collector）", "addr", listenAddr, "zone", zone, "admin_user", adminUser)
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		slog.Error("HTTP 服务异常退出", "err", err)
 		os.Exit(1)
@@ -133,7 +160,6 @@ func seedMockServers(ctx context.Context, st *store.Store, count int) {
 	racks, _ := st.ListRacks(ctx, nil)
 	zoneID := zones[0].ID
 
-	// 预置若干台仿真服务器，包括正常的、不支持 DCMI 的 (.251) 和失联的 (.250)
 	var ips []string
 	for i := 1; i <= count; i++ {
 		switch {

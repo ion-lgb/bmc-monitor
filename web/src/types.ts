@@ -175,3 +175,91 @@ export interface BatchImportResult {
   errors?: Array<{ index: number; bmc_ip: string; error: string }>;
 }
 
+export interface AuthMe {
+  authenticated: boolean;
+  username?: string;
+  role?: "admin" | "operator" | "viewer";
+  is_share?: boolean;
+  share_name?: string;
+  scoped_site_id?: string | null;
+}
+
+export interface AlertRule {
+  id: string;
+  name: string;
+  metric_type: string;
+  condition_expr: string;
+  threshold: number;
+  for_duration_sec: number;
+  severity: "warning" | "critical";
+  scope_filter: Record<string, string>;
+  channel_ids: string[];
+  enabled: boolean;
+  created_at: string;
+}
+
+export interface AlertSilence {
+  id: string;
+  matchers: Record<string, string>;
+  starts_at: string;
+  ends_at: string;
+  comment: string;
+  created_by: string;
+  created_at: string;
+}
+
+export interface AlertEvent {
+  id: string;
+  fingerprint: string;
+  rule_id?: string | null;
+  rule_name?: string;
+  server_id?: string | null;
+  bmc_ip?: string;
+  hostname?: string;
+  site_name?: string;
+  severity: "warning" | "critical" | string;
+  status: "firing" | "resolved";
+  started_at: string;
+  resolved_at?: string | null;
+  last_notified_at?: string | null;
+  value?: number | null;
+  summary: string;
+}
+
+export interface NotificationChannel {
+  id: string;
+  name: string;
+  type: "dingtalk" | "wecom" | "feishu" | "webhook" | "smtp";
+  config: Record<string, string>;
+  enabled: boolean;
+  created_at: string;
+}
+
+export interface UserItem {
+  id: string;
+  username: string;
+  role: "admin" | "operator" | "viewer";
+  enabled: boolean;
+  created_at: string;
+}
+
+export interface ShareTokenItem {
+  id: string;
+  name: string;
+  site_id?: string | null;
+  site_name?: string;
+  expires_at?: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface AuditLogItem {
+  id: number;
+  actor: string;
+  action: string;
+  target: string;
+  detail: Record<string, unknown>;
+  created_at: string;
+}
+
+

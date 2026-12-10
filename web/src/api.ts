@@ -1,7 +1,13 @@
 import type {
+  AlertEvent,
+  AlertRule,
+  AlertSilence,
+  AuditLogItem,
+  AuthMe,
   BatchImportResult,
   CollectorHeartbeat,
   HostMetricPoint,
+  NotificationChannel,
   OverviewSummary,
   PowerSeriesPoint,
   ProbeResponse,
@@ -10,14 +16,34 @@ import type {
   SELEvent,
   SensorSeries,
   ServerItem,
+  ShareTokenItem,
   Site,
+  UserItem,
   Zone,
 } from "./types";
 
+let activeShareToken = "";
+
+export function setShareToken(tok: string) {
+  activeShareToken = tok.trim();
+}
+
+export function getShareToken(): string {
+  return activeShareToken;
+}
+
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...((init?.headers as Record<string, string>) || {}),
+  };
+  if (activeShareToken) {
+    headers["X-Share-Token"] = activeShareToken;
+  }
   const res = await fetch(url, {
-    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+    credentials: "include",
     ...init,
+    headers,
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -27,6 +53,16 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  // 认证
+  me: () => req<AuthMe>("/api/v1/auth/me"),
+  login: (username: string, password: string) =>
+    req<{ user: UserItem; token: string }>("/api/v1/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    }),
+  logout: () => req<{ ok: boolean }>("/api/v1/auth/logout", { method: "POST" }),
+
+  // 拓扑
   listSites: () => req<{ sites: Site[] }>("/api/v1/sites"),
   createSite: (payload: Record<string, unknown>) =>
     req<Site>("/api/v1/sites", { method: "POST", body: JSON.stringify(payload) }),
@@ -49,6 +85,7 @@ export const api = {
     req<{ deleted: boolean }>(`/api/v1/zones/${encodeURIComponent(id)}`, { method: "DELETE" }),
   listCollectors: () => req<{ collectors: CollectorHeartbeat[] }>("/api/v1/collectors"),
 
+  // 服务器
   listServers: (siteId?: string) =>
     req<{ servers: ServerItem[] }>(
       siteId ? `/api/v1/servers?site_id=${encodeURIComponent(siteId)}` : "/api/v1/servers",
@@ -71,6 +108,7 @@ export const api = {
   probeServer: (payload: Record<string, unknown>) =>
     req<ProbeResponse>("/api/v1/servers/probe", { method: "POST", body: JSON.stringify(payload) }),
 
+  // 总览、时序与 SEL
   getOverviewSummary: (range: string, siteId?: string) => {
     const q = new URLSearchParams({ range });
     if (siteId) q.set("site_id", siteId);
@@ -93,4 +131,58 @@ export const api = {
     req<{ events: SELEvent[] }>(
       `/api/v1/servers/${encodeURIComponent(id)}/sel?severity=${encodeURIComponent(severity)}&limit=${limit}`,
     ),
+
+  // 告警中心
+  listAlertEvents: (status = "all", siteId?: string) => {
+    const q = new URLSearchParams({ status });
+    if (siteId) q.set("site_id", siteId);
+    return req<{ events: AlertEvent[] }>(`/api/v1/alert-events?${q.toString()}`);
+  },
+  listAlertRules: () => req<{ rules: AlertRule[] }>("/api/v1/alert-rules"),
+  createAlertRule: (payload: Record<string, unknown>) =>
+    req<AlertRule>("/api/v1/alert-rules", { method: "POST", body: JSON.stringify(payload) }),
+  updateAlertRule: (id: string, payload: Record<string, unknown>) =>
+    req<AlertRule>(`/api/v1/alert-rules/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  deleteAlertRule: (id: string) =>
+    req<{ deleted: boolean }>(`/api/v1/alert-rules/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  listAlertSilences: () => req<{ silences: AlertSilence[] }>("/api/v1/alert-silences"),
+  createAlertSilence: (payload: Record<string, unknown>) =>
+    req<AlertSilence>("/api/v1/alert-silences", { method: "POST", body: JSON.stringify(payload) }),
+  deleteAlertSilence: (id: string) =>
+    req<{ deleted: boolean }>(`/api/v1/alert-silences/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  listNotificationChannels: () => req<{ channels: NotificationChannel[] }>("/api/v1/notification-channels"),
+  createNotificationChannel: (payload: Record<string, unknown>) =>
+    req<NotificationChannel>("/api/v1/notification-channels", { method: "POST", body: JSON.stringify(payload) }),
+  deleteNotificationChannel: (id: string) =>
+    req<{ deleted: boolean }>(`/api/v1/notification-channels/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  testNotificationChannel: (id: string) =>
+    req<{ ok: boolean; message?: string; error?: string }>(
+      `/api/v1/notification-channels/${encodeURIComponent(id)}/test`,
+      { method: "POST" },
+    ),
+
+  // 系统安全（Admin）
+  listUsers: () => req<{ users: UserItem[] }>("/api/v1/users"),
+  createUser: (payload: Record<string, unknown>) =>
+    req<UserItem>("/api/v1/users", { method: "POST", body: JSON.stringify(payload) }),
+  updateUser: (id: string, payload: Record<string, unknown>) =>
+    req<UserItem>(`/api/v1/users/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(payload) }),
+  deleteUser: (id: string) =>
+    req<{ deleted: boolean }>(`/api/v1/users/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  listShareTokens: () => req<{ tokens: ShareTokenItem[] }>("/api/v1/share-tokens"),
+  createShareToken: (payload: Record<string, unknown>) =>
+    req<{ share_token: ShareTokenItem; raw_token: string }>("/api/v1/share-tokens", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteShareToken: (id: string) =>
+    req<{ deleted: boolean }>(`/api/v1/share-tokens/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  listAuditLogs: (limit = 100) => req<{ logs: AuditLogItem[] }>(`/api/v1/audit-logs?limit=${limit}`),
 };
